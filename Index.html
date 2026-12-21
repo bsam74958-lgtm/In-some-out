@@ -15,14 +15,6 @@
     --accent: #d9a05b;
     --accent-2: #4e9a6f;
     --danger: #d95b5b;
-    --light-sq: #e8d5b5;
-    --dark-sq: #9a6e4b;
-    --highlight: rgba(246, 214, 96, 0.55);
-    --legal: rgba(40, 140, 80, 0.45);
-  }
-  body.theme-emerald {
-    --light-sq: #eeeed2;
-    --dark-sq: #4e7d57;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -99,52 +91,21 @@
   }
   .badge.exam { background: rgba(217,91,91,0.2); border-color: var(--danger); color: #ff9c9c; }
 
-  #board {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    grid-template-rows: repeat(8, 1fr);
-    aspect-ratio: 1 / 1;
+  .board-frame {
     width: 100%;
-    min-height: 300px;
     border: 4px solid #3b332c;
     border-radius: 6px;
     overflow: hidden;
-    user-select: none;
+    background: #2b2520;
     box-shadow: 0 12px 32px rgba(0,0,0,0.45);
   }
-  .sq {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-    font-size: clamp(24px, 6vw, 52px);
-    line-height: 1;
+  #boardCanvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    touch-action: manipulation;
     cursor: pointer;
-    min-width: 0;
-    min-height: 0;
   }
-  .sq.light { background-color: var(--light-sq); color: #1b1815; }
-  .sq.dark { background-color: var(--dark-sq); color: #1b1815; }
-  .sq.selected::after, .sq.last-move::after {
-    content: ""; position: absolute; inset: 0; background: var(--highlight); pointer-events: none;
-  }
-  .sq.in-check { background-color: #c93b3b !important; }
-  .sq .piece { position: relative; z-index: 2; transition: transform 0.1s; }
-  .sq .piece.white { color: #fffdf8; text-shadow: 0 1px 2px rgba(0,0,0,0.9), 0 0 2px #000; }
-  .sq .piece.black { color: #181411; text-shadow: 0 1px 1px rgba(255,255,255,0.25); }
-  .sq.legal::before {
-    content: ""; position: absolute; width: 28%; height: 28%;
-    border-radius: 50%; background: var(--legal); z-index: 3; pointer-events: none;
-  }
-  .sq.legal.capture::before {
-    width: 86%; height: 86%; background: transparent;
-    border: 4px solid var(--legal);
-  }
-  .coord {
-    position: absolute; font-size: 10px; font-weight: 700; opacity: 0.75; z-index: 1;
-  }
-  .coord.file { bottom: 2px; right: 4px; }
-  .coord.rank { top: 2px; left: 4px; }
 
   .controls { display: flex; flex-wrap: wrap; gap: 8px; }
   .side { display: flex; flex-direction: column; gap: 14px; }
@@ -217,7 +178,9 @@
       <div id="statusText">White to move</div>
       <div id="modeBadge" class="badge">Training Game</div>
     </div>
-    <div id="board" role="grid" aria-label="Chess board"></div>
+    <div class="board-frame">
+      <canvas id="boardCanvas" width="640" height="640" aria-label="Chess board"></canvas>
+    </div>
     <div class="controls">
       <button id="newGameBtn" class="primary">New Game</button>
       <button id="examBtn" class="exam" disabled>Take Promotion Test</button>
@@ -269,6 +232,10 @@
 
 <script>
 (function() {
+  const THEMES = {
+    wood: { light: "#e8d5b5", dark: "#9a6e4b", coordLight: "#9a6e4b", coordDark: "#e8d5b5" },
+    emerald: { light: "#eeeed2", dark: "#4e7d57", coordLight: "#4e7d57", coordDark: "#eeeed2" }
+  };
   const LEVELS = [
     { id: 1, name: "Novice", elo: 400, depth: 1, blunder: 0.45 },
     { id: 2, name: "Beginner", elo: 700, depth: 1, blunder: 0.25 },
@@ -294,6 +261,7 @@
   ];
   const FILES = "abcdefgh";
 
+  let themeName = "wood";
   let board = [];
   let turn = "w";
   let castling = { wK:true, wQ:true, bK:true, bQ:true };
@@ -521,9 +489,7 @@
     if (m.promo) s += "=" + m.promo;
     const snap = cloneState();
     applyRaw(m);
-    if (inCheck(opp)) {
-      s += getLegalMoves(opp).length===0 ? "#" : "+";
-    }
+    if (inCheck(opp)) s += getLegalMoves(opp).length===0 ? "#" : "+";
     restoreState(snap);
     return s;
   }
@@ -543,4 +509,40 @@
       if (empty) fen += empty;
       if (r<7) fen += "/";
     }
-    const cast = (castling.wK?"K":"")+(castling.wQ?"
+    const cast = (castling.wK?"K":"")+(castling.wQ?"Q":"")+(castling.bK?"k":"")+(castling.bQ?"q":"") || "-";
+    const ep = enPassant ? FILES[enPassant[1]] + (8 - enPassant[0]) : "-";
+    return `${fen} ${turn} ${cast} ${ep} ${halfMove} ${fullMove}`;
+  }
+
+  function evaluateBoard() {
+    let score = 0;
+    for (let r=0;r<8;r++) for (let c=0;c<8;c++) {
+      const p = board[r][c];
+      if (!p) continue;
+      const v = VAL[p[1]] + (p[1]==="P"||p[1]==="N"||p[1]==="B" ? PST_CENTER[r*8+c] : 0);
+      score += p[0]==="w" ? v : -v;
+    }
+    return score;
+  }
+
+  function minimax(depth, alpha, beta, maximizing) {
+    const color = maximizing ? "w" : "b";
+    const moves = getLegalMoves(color);
+    if (moves.length===0) {
+      if (inCheck(color)) return maximizing ? -99999 - depth : 99999 + depth;
+      return 0;
+    }
+    if (depth===0) return evaluateBoard();
+    moves.sort((a,b) => (b.cap?1:0) - (a.cap?1:0));
+    if (maximizing) {
+      let maxEval = -Infinity;
+      for (const m of moves) {
+        const s = cloneState(); applyRaw(m);
+        const ev = minimax(depth-1, alpha, beta, false);
+        restoreState(s);
+        if (ev > maxEval) maxEval = ev;
+        if (ev > alpha) alpha = ev;
+        if (beta <= alpha) break;
+      }
+      return maxEval;
+    }
